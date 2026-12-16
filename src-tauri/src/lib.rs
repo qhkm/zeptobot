@@ -5,8 +5,8 @@ pub mod tools;
 use std::sync::Arc;
 
 use commands::{
-    clear_history, execute_automation, get_status, send_message, stop_generation, AgentState,
-    CancelState,
+    clear_history, execute_automation, get_bridge_pairing_code, get_status,
+    reset_bridge_pairing_code, send_message, stop_generation, AgentState, CancelState,
 };
 use services::agent::build_agent;
 use tauri::{
@@ -20,7 +20,11 @@ use tokio::sync::Mutex;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            // ── Approval gate (native dialogs for risky actions) ───
+            tools::gate::install(app.handle().clone());
+
             // ── Build ZeptoAgent (persists across all commands) ────
             match build_agent() {
                 Ok(agent) => {
@@ -66,6 +70,8 @@ pub fn run() {
             get_status,
             execute_automation,
             stop_generation,
+            get_bridge_pairing_code,
+            reset_bridge_pairing_code,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

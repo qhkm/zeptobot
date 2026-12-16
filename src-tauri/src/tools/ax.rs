@@ -124,7 +124,13 @@ extern "C" {
 /// Create a CFString from a Rust &str. Caller must CFRelease.
 fn cfstring(s: &str) -> CFStringRef {
     let cstr = std::ffi::CString::new(s).unwrap();
-    unsafe { CFStringCreateWithCString(ptr::null(), cstr.as_ptr() as *const u8, kCFStringEncodingUTF8) }
+    unsafe {
+        CFStringCreateWithCString(
+            ptr::null(),
+            cstr.as_ptr() as *const u8,
+            kCFStringEncodingUTF8,
+        )
+    }
 }
 
 /// Extract a Rust String from a CFStringRef.
@@ -137,7 +143,12 @@ fn cfstring_to_string(cf: CFStringRef) -> Option<String> {
         // UTF-8 can be up to 4x the UTF-16 length
         let buf_size = (len * 4 + 1) as usize;
         let mut buf = vec![0u8; buf_size];
-        if CFStringGetCString(cf, buf.as_mut_ptr(), buf_size as CFIndex, kCFStringEncodingUTF8) != 0
+        if CFStringGetCString(
+            cf,
+            buf.as_mut_ptr(),
+            buf_size as CFIndex,
+            kCFStringEncodingUTF8,
+        ) != 0
         {
             let nul_pos = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
             Some(String::from_utf8_lossy(&buf[..nul_pos]).to_string())
@@ -199,8 +210,11 @@ fn ax_get_number(element: AXUIElementRef, attr: &str) -> Option<f64> {
         }
         let result = if CFGetTypeID(value) == CFNumberGetTypeID() {
             let mut num: f64 = 0.0;
-            if CFNumberGetValue(value, kCFNumberFloat64Type, &mut num as *mut f64 as *mut c_void)
-                != 0
+            if CFNumberGetValue(
+                value,
+                kCFNumberFloat64Type,
+                &mut num as *mut f64 as *mut c_void,
+            ) != 0
             {
                 Some(num)
             } else {
@@ -630,6 +644,47 @@ pub fn element_at_position(pid: Pid, x: f32, y: f32) -> Option<UIElement> {
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+/// What the element `press_element` / `set_element_value` would act on for
+/// this index (same tree walk): its role and subrole, and its title,
+/// description, value and help text joined with spaces. Secure (password)
+/// fields report no value.
+pub struct ElementInfo {
+    pub role: String,
+    pub subrole: String,
+    pub label: String,
+}
+
+impl ElementInfo {
+    /// Password and other secure text fields.
+    pub fn is_secure(&self) -> bool {
+        self.role == "AXSecureTextField" || self.subrole == "AXSecureTextField"
+    }
+}
+
+pub fn element_info(pid: Pid, index: usize) -> Option<ElementInfo> {
+    let app = unsafe { AXUIElementCreateApplication(pid) };
+    if app.is_null() {
+        return None;
+    }
+    let target = find_element_by_index(app, index);
+    unsafe { CFRelease(app) };
+    let el = target?;
+    let role = ax_get_string(el, "AXRole").unwrap_or_default();
+    let subrole = ax_get_string(el, "AXSubrole").unwrap_or_default();
+    let secure = role == "AXSecureTextField" || subrole == "AXSecureTextField";
+    let parts: Vec<String> = ["AXTitle", "AXDescription", "AXValue", "AXHelp"]
+        .iter()
+        .filter(|attr| !(secure && **attr == "AXValue"))
+        .filter_map(|attr| ax_get_string(el, attr))
+        .collect();
+    unsafe { CFRelease(el) };
+    Some(ElementInfo {
+        role,
+        subrole,
+        label: parts.join(" "),
+    })
+}
 
 /// Walk the tree to find the element at a specific flat index.
 fn find_element_by_index(root: AXUIElementRef, target_index: usize) -> Option<AXUIElementRef> {

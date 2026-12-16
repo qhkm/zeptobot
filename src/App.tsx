@@ -27,6 +27,68 @@ interface AgentStep {
 
 let nextId = 1;
 
+/** Shows the code the Chrome extension needs, with copy and reset. */
+function PairingPanel({ onClose }: { onClose: () => void }) {
+  const [code, setCode] = useState<string | null>(null);
+  const [shown, setShown] = useState(false);
+  const [note, setNote] = useState("");
+
+  useEffect(() => {
+    invoke<string>("get_bridge_pairing_code")
+      .then(setCode)
+      .catch((e) => setNote(String(e)));
+  }, []);
+
+  async function copy() {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setNote("Copied. Paste it into the ZeptoBot Bridge extension popup.");
+    } catch {
+      setShown(true);
+      setNote("Copy failed. Select the code and copy it by hand.");
+    }
+  }
+
+  async function reset() {
+    try {
+      const fresh = await invoke<string>("reset_bridge_pairing_code");
+      setCode(fresh);
+      setNote("New code made. Pair the extension again with it.");
+    } catch (e) {
+      setNote(String(e));
+    }
+  }
+
+  return (
+    <div className="pairing-panel">
+      <div className="pairing-head">
+        <strong>Chrome pairing</strong>
+        <button className="link-btn" onClick={onClose} aria-label="Close">
+          ×
+        </button>
+      </div>
+      <p className="pairing-hint">
+        The ZeptoBot Bridge extension only works with this code. Keep it private: it lets a
+        program control your Chrome.
+      </p>
+      <code className="pairing-code">
+        {code ? (shown ? code : "•".repeat(32)) : "…"}
+      </code>
+      <div className="pairing-actions">
+        <button onClick={copy} disabled={!code}>
+          Copy
+        </button>
+        <button onClick={() => setShown((v) => !v)} disabled={!code}>
+          {shown ? "Hide" : "Show"}
+        </button>
+        <button onClick={reset}>New code</button>
+      </div>
+      {note && <p className="pairing-hint">{note}</p>}
+    </div>
+  );
+}
+
 function TypingIndicator() {
   return (
     <div className="message-row bot-row">
@@ -45,6 +107,7 @@ function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [isConnected, setIsConnected] = useState(true);
   const [agentReady, setAgentReady] = useState(false);
+  const [showPairing, setShowPairing] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   // Check agent status on mount
@@ -183,6 +246,13 @@ function App() {
           <span className="header-title">ZeptoBot</span>
         </div>
         <div className="header-right">
+          <button
+            className="link-btn"
+            onClick={() => setShowPairing((v) => !v)}
+            title="Pair the Chrome extension"
+          >
+            Chrome pairing
+          </button>
           <span
             className={`status-dot ${isConnected ? "status-online" : "status-offline"}`}
             title={isConnected ? "Connected" : "Disconnected"}
@@ -192,6 +262,8 @@ function App() {
           </span>
         </div>
       </header>
+
+      {showPairing && <PairingPanel onClose={() => setShowPairing(false)} />}
 
       {/* ── Messages ─────────────────────────────────────── */}
       <main className="messages-area">

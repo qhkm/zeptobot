@@ -122,6 +122,34 @@ impl Tool for ClickTool {
             .unwrap_or(1)
             .max(1);
 
+        // Read what is under the pointer through Accessibility and ask first
+        // if it looks like Send, Delete, Pay and so on.
+        let under_pointer = tokio::task::spawn_blocking(|| {
+            let pos = mouse::location();
+            let pid = super::ax::frontmost_app_pid()?;
+            let el = super::ax::element_at_position(pid, pos.x as f32, pos.y as f32)?;
+            Some(
+                [el.title, el.description, el.value]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+        if let Some(word) = super::gate::risky_word(&under_pointer) {
+            let detail = format!(
+                "Under the pointer: {}\n(looks like \"{word}\")",
+                under_pointer.chars().take(200).collect::<String>()
+            );
+            if !super::gate::approve("Click here?", &detail).await {
+                return Ok(ToolOutput::error(super::gate::denied("click")));
+            }
+        }
+
         for _ in 0..count {
             mouse::click(button, None);
         }
@@ -173,6 +201,18 @@ impl Tool for TypeTextTool {
             Some(t) => t,
             None => return Ok(ToolOutput::error("Missing or invalid 'text' parameter")),
         };
+
+        // Typing into a terminal (or Script Editor, Shortcuts...) runs commands.
+        if let Some(app) = super::gate::frontmost_shell_app().await {
+            let preview: String = text.chars().take(super::gate::MAX_SCRIPT).collect();
+            if text.chars().count() > super::gate::MAX_SCRIPT
+                || !super::gate::approve(&format!("Type this into {app}?"), &preview).await
+            {
+                return Ok(ToolOutput::error(super::gate::denied(
+                    "type_text into a terminal",
+                )));
+            }
+        }
 
         key::type_string(text, &[], 50.0, 0.0);
 
@@ -286,6 +326,37 @@ impl Tool for KeyPressTool {
                     .collect()
             })
             .unwrap_or_default();
+
+        // Cmd+Return sends in Mail, Gmail, Slack and most chat apps.
+        let key_lower = key_str.to_ascii_lowercase();
+        let is_send_combo = flags.iter().any(|f| matches!(f, Flag::Meta))
+            && matches!(key_lower.as_str(), "return" | "enter");
+        if is_send_combo
+            && !super::gate::approve(
+                "Press Cmd+Return? In most apps this sends the message.",
+                &format!("key_press {key_str} with Cmd"),
+            )
+            .await
+        {
+            return Ok(ToolOutput::error(super::gate::denied(
+                "key_press cmd+return",
+            )));
+        }
+        // Return in a terminal runs whatever was typed.
+        if !is_send_combo && matches!(key_lower.as_str(), "return" | "enter") {
+            if let Some(app) = super::gate::frontmost_shell_app().await {
+                if !super::gate::approve(
+                    &format!("Press Return in {app}? This runs the typed command."),
+                    "key_press return",
+                )
+                .await
+                {
+                    return Ok(ToolOutput::error(super::gate::denied(
+                        "key_press return in a terminal",
+                    )));
+                }
+            }
+        }
 
         // Try as a named KeyCode first, then fall back to a single character.
         if let Some(code) = parse_key_code(key_str) {
@@ -429,16 +500,18 @@ impl Tool for OpenAppTool {
             None => return Ok(ToolOutput::error("Missing or invalid 'name' parameter")),
         };
 
+        // Terminals and apps given by path can run anything.
+        if (super::gate::is_shell_app(app_name) || app_name.contains('/'))
+            && !super::gate::approve("Open this app?", app_name).await
+        {
+            return Ok(ToolOutput::error(super::gate::denied("open_app")));
+        }
+
         // Use `open -a` which is the standard macOS way to launch apps
-        let output = Command::new("open")
-            .arg("-a")
-            .arg(app_name)
-            .output();
+        let output = Command::new("open").arg("-a").arg(app_name).output();
 
         match output {
-            Ok(o) if o.status.success() => {
-                Ok(ToolOutput::llm_only(format!("Opened {app_name}")))
-            }
+            Ok(o) if o.status.success() => Ok(ToolOutput::llm_only(format!("Opened {app_name}"))),
             Ok(o) => {
                 let stderr = String::from_utf8_lossy(&o.stderr);
                 Ok(ToolOutput::error(format!(
@@ -490,6 +563,17 @@ impl Tool for RunAppleScriptTool {
             Some(s) => s,
             None => return Ok(ToolOutput::error("Missing or invalid 'script' parameter")),
         };
+
+        // AppleScript can run shell commands (`do shell script`), read files and
+        // control every app, so each script is shown to the user first.
+        if script.chars().count() > super::gate::MAX_SCRIPT {
+            return Ok(ToolOutput::error(super::gate::script_too_long(
+                script.chars().count(),
+            )));
+        }
+        if !super::gate::approve("Run this AppleScript?", script).await {
+            return Ok(ToolOutput::error(super::gate::denied("run_applescript")));
+        }
 
         // Support multi-line scripts by passing each line as a separate -e flag
         let mut cmd = Command::new("osascript");
@@ -558,20 +642,23 @@ impl Tool for ActivateAppTool {
             None => return Ok(ToolOutput::error("Missing or invalid 'name' parameter")),
         };
 
+        if super::gate::is_shell_app(app_name)
+            && !super::gate::approve("Bring this app to the front?", app_name).await
+        {
+            return Ok(ToolOutput::error(super::gate::denied("activate_app")));
+        }
+
         let script = format!(
             r#"tell application "{}" to activate"#,
             app_name.replace('"', "\\\"")
         );
 
-        let output = Command::new("osascript")
-            .arg("-e")
-            .arg(&script)
-            .output();
+        let output = Command::new("osascript").arg("-e").arg(&script).output();
 
         match output {
-            Ok(o) if o.status.success() => {
-                Ok(ToolOutput::llm_only(format!("{app_name} is now in the foreground")))
-            }
+            Ok(o) if o.status.success() => Ok(ToolOutput::llm_only(format!(
+                "{app_name} is now in the foreground"
+            ))),
             Ok(o) => {
                 let stderr = String::from_utf8_lossy(&o.stderr);
                 Ok(ToolOutput::error(format!(
@@ -626,12 +713,34 @@ impl Tool for OpenUrlTool {
             None => return Ok(ToolOutput::error("Missing or invalid 'url' parameter")),
         };
 
-        let mut cmd = Command::new("open");
-        cmd.arg(url);
+        // `open` also launches apps, scripts and files. Web pages and mail
+        // drafts go straight through; anything else needs the user's OK.
+        let browser = args.get("browser").and_then(Value::as_str);
+        let why = if !super::gate::is_plain_web_url(url) {
+            Some("Open this? It is not a web page.")
+        } else if browser.is_some_and(|b| !super::gate::is_known_browser(b)) {
+            Some("Open this page in an app that is not a known browser?")
+        } else if super::gate::carries_payload(url) {
+            Some("Open this link? It carries a lot of data, which could be your page text.")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            let detail = match browser {
+                Some(b) => format!("{url}\nWith: {b}"),
+                None => url.to_string(),
+            };
+            if !super::gate::approve(why, &detail).await {
+                return Ok(ToolOutput::error(super::gate::denied("open_url")));
+            }
+        }
 
-        if let Some(browser) = args.get("browser").and_then(Value::as_str) {
+        let mut cmd = Command::new("open");
+        if let Some(browser) = browser {
             cmd.arg("-a").arg(browser);
         }
+        // `--` so a URL starting with "-" is never read as an option.
+        cmd.arg("--").arg(url);
 
         let output = cmd.output();
 
@@ -643,7 +752,9 @@ impl Tool for OpenUrlTool {
                 let stderr = String::from_utf8_lossy(&o.stderr);
                 Ok(ToolOutput::error(format!("Failed to open URL: {stderr}")))
             }
-            Err(e) => Ok(ToolOutput::error(format!("Failed to run open command: {e}"))),
+            Err(e) => Ok(ToolOutput::error(format!(
+                "Failed to run open command: {e}"
+            ))),
         }
     }
 }

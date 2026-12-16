@@ -1,73 +1,172 @@
 // ZeptoBot Chrome Extension — Bridge between ZeptoBot and Chrome tabs.
 // Connects via WebSocket to ZeptoBot's local server and executes DOM commands.
+//
+// Security: the extension and the app share a pairing code (shown in the
+// ZeptoBot window, pasted once into this extension's popup). On every
+// connection both sides prove they know it with HMAC-SHA256 over fresh
+// nonces; the code itself is never sent. Commands are only accepted after
+// the app has proved itself, so another program listening on the port
+// cannot drive this browser.
 
 const WS_URL = "ws://127.0.0.1:3847";
+const SERVER_LABEL = "zeptobot-server";
+const CLIENT_LABEL = "zeptobot-client";
+
 let ws = null;
-let connected = false;
+let connected = false; // paired and ready
+let status = "disconnected"; // disconnected | unpaired | handshake | connected | rejected | untrusted
 let reconnectTimer = null;
+
+// ---------------------------------------------------------------------------
+// Crypto helpers (Web Crypto)
+// ---------------------------------------------------------------------------
+
+function toHex(buf) {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomHex(bytes) {
+  const a = new Uint8Array(bytes);
+  crypto.getRandomValues(a);
+  return toHex(a);
+}
+
+async function hmacHex(code, message) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(code),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  return toHex(await crypto.subtle.sign("HMAC", key, enc.encode(message)));
+}
+
+// Compare without stopping at the first difference.
+function sameHex(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function getPairingCode() {
+  const { pairingCode } = await chrome.storage.local.get("pairingCode");
+  return typeof pairingCode === "string" && /^[0-9a-f]{64}$/.test(pairingCode) ? pairingCode : null;
+}
 
 // ---------------------------------------------------------------------------
 // WebSocket connection
 // ---------------------------------------------------------------------------
 
-function connect() {
-  if (ws && ws.readyState === WebSocket.OPEN) return;
+function setStatus(next) {
+  status = next;
+  connected = next === "connected";
+  broadcastStatus();
+}
 
+async function connect() {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+
+  const code = await getPairingCode();
+  if (!code) {
+    setStatus("unpaired");
+    return; // nothing to do until the user pastes a pairing code
+  }
+
+  let socket;
   try {
-    ws = new WebSocket(WS_URL);
+    socket = new WebSocket(WS_URL);
   } catch (e) {
     scheduleReconnect();
     return;
   }
+  ws = socket;
 
-  ws.onopen = () => {
-    connected = true;
-    console.log("[ZeptoBot] Connected to ZeptoBot server");
-    // Send hello so the server knows we're here
-    ws.send(JSON.stringify({ type: "hello", version: "1.0.0" }));
-    broadcastStatus();
+  const clientNonce = randomHex(16);
+  let serverNonce = null;
+  let authed = false;
+  let sentAuth = false;
+
+  socket.onopen = () => {
+    setStatus("handshake");
+    socket.send(JSON.stringify({ type: "hello", version: "1.1.0", nonce: clientNonce }));
   };
 
-  ws.onmessage = async (event) => {
-    let cmd;
+  socket.onmessage = async (event) => {
+    let msg;
     try {
-      cmd = JSON.parse(event.data);
+      msg = JSON.parse(event.data);
     } catch {
       return;
     }
-    if (cmd.type === "ping") {
-      ws.send(JSON.stringify({ type: "pong" }));
+
+    if (!authed) {
+      if (msg.type === "challenge" && !serverNonce && typeof msg.nonce === "string" && /^[0-9a-f]{32,128}$/.test(msg.nonce)) {
+        serverNonce = msg.nonce;
+        const expected = await hmacHex(code, `${SERVER_LABEL}|${clientNonce}|${serverNonce}`);
+        if (!sameHex(expected, msg.proof)) {
+          // Whatever answered on the port does not know the pairing code.
+          console.warn("[ZeptoBot] Server failed pairing check; closing");
+          setStatus("untrusted");
+          socket.close();
+          return;
+        }
+        const proof = await hmacHex(code, `${CLIENT_LABEL}|${clientNonce}|${serverNonce}`);
+        sentAuth = true;
+        socket.send(JSON.stringify({ type: "auth", proof }));
+        return;
+      }
+      if (msg.type === "ready" && sentAuth) {
+        authed = true;
+        setStatus("connected");
+        console.log("[ZeptoBot] Paired and connected");
+        return;
+      }
+      if (msg.type === "rejected") {
+        setStatus("rejected");
+        return;
+      }
+      // Anything else before pairing completes is ignored.
       return;
     }
-    const result = await handleCommand(cmd);
-    ws.send(JSON.stringify(result));
+
+    if (msg.type === "ping") {
+      socket.send(JSON.stringify({ type: "pong" }));
+      return;
+    }
+    const result = await handleCommand(msg);
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(result));
   };
 
-  ws.onclose = () => {
-    connected = false;
-    ws = null;
-    console.log("[ZeptoBot] Disconnected");
-    broadcastStatus();
+  socket.onclose = () => {
+    if (ws === socket) ws = null;
+    // Keep a rejected/untrusted status visible so the popup can explain it.
+    if (status !== "rejected" && status !== "untrusted") setStatus("disconnected");
+    else broadcastStatus();
     scheduleReconnect();
   };
 
-  ws.onerror = () => {
+  socket.onerror = () => {
     // onclose will fire after this
   };
 }
 
 function scheduleReconnect() {
   if (reconnectTimer) return;
+  // Back off when pairing failed, so a wrong code does not spin.
+  const delay = status === "rejected" || status === "untrusted" ? 30000 : 3000;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     connect();
-  }, 3000);
+  }, delay);
 }
 
-// Keep-alive: retry connection every 5s via alarm
-chrome.alarms.create("zeptobot-keepalive", { periodInMinutes: 0.08 }); // ~5s
+// Keep-alive: retry connection every ~5s via alarm
+chrome.alarms.create("zeptobot-keepalive", { periodInMinutes: 0.08 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === "zeptobot-keepalive" && !connected) {
+  if (alarm.name === "zeptobot-keepalive" && !connected && status !== "rejected" && status !== "untrusted") {
     connect();
   }
 });
@@ -80,12 +179,22 @@ connect();
 // ---------------------------------------------------------------------------
 
 function broadcastStatus() {
-  chrome.runtime.sendMessage({ type: "status", connected }).catch(() => {});
+  chrome.runtime.sendMessage({ type: "status", connected, status }).catch(() => {});
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Only this extension's own pages (the popup) may talk to the worker.
+  if (sender.id !== chrome.runtime.id) return;
   if (msg.type === "get_status") {
-    sendResponse({ connected });
+    sendResponse({ connected, status });
+  } else if (msg.type === "pairing_updated") {
+    if (ws) ws.close();
+    ws = null;
+    status = "disconnected";
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    connect();
+    sendResponse({ ok: true });
   }
 });
 

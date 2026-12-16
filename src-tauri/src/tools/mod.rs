@@ -1,7 +1,9 @@
 pub mod automation;
 pub mod ax;
 pub mod ax_tools;
+pub mod bridge_auth;
 pub mod browser;
+pub mod gate;
 pub mod screenshot;
 pub use automation::*;
 pub use ax_tools::*;

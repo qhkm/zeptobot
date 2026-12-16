@@ -53,26 +53,20 @@ impl Tool for ScreenshotTool {
         let bitmap = match autopilot::bitmap::capture_screen() {
             Ok(b) => b,
             Err(e) => {
-                return Ok(ToolOutput::error(format!(
-                    "Failed to capture screen: {e}"
-                )));
+                return Ok(ToolOutput::error(format!("Failed to capture screen: {e}")));
             }
         };
 
         // Save to temp file then read back (avoids image crate version conflicts)
         let tmp_path = std::env::temp_dir().join("zeptobot_screenshot.png");
         if let Err(e) = bitmap.image.save(&tmp_path) {
-            return Ok(ToolOutput::error(format!(
-                "Failed to save screenshot: {e}"
-            )));
+            return Ok(ToolOutput::error(format!("Failed to save screenshot: {e}")));
         }
 
         let png_bytes = match std::fs::read(&tmp_path) {
             Ok(b) => b,
             Err(e) => {
-                return Ok(ToolOutput::error(format!(
-                    "Failed to read screenshot: {e}"
-                )));
+                return Ok(ToolOutput::error(format!("Failed to read screenshot: {e}")));
             }
         };
         let _ = std::fs::remove_file(&tmp_path);

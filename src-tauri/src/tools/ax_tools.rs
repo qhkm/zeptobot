@@ -195,16 +195,12 @@ impl Tool for FindElementTool {
             }
         };
 
-        info!(
-            "[AX] Finding '{}' in {} (pid={})",
-            query, app_name, pid
-        );
+        info!("[AX] Finding '{}' in {} (pid={})", query, app_name, pid);
 
         let q = query.clone();
-        let elements =
-            tokio::task::spawn_blocking(move || ax::find_elements(pid, &q, max_depth))
-                .await
-                .unwrap_or_default();
+        let elements = tokio::task::spawn_blocking(move || ax::find_elements(pid, &q, max_depth))
+            .await
+            .unwrap_or_default();
 
         if elements.is_empty() {
             return Ok(ToolOutput::llm_only(format!(
@@ -290,7 +286,28 @@ impl Tool for ClickElementTool {
             }
         };
 
-        info!("[AX] Clicking element {} in {} (pid={})", index, app_name, pid);
+        // Look up what the element is, and ask before pressing anything that
+        // sends, deletes or pays.
+        let label = tokio::task::spawn_blocking(move || ax::element_info(pid, index))
+            .await
+            .ok()
+            .flatten()
+            .map(|info| info.label)
+            .unwrap_or_default();
+        if let Some(word) = super::gate::risky_word(&label) {
+            let detail = format!(
+                "App: {app_name}\nElement: {}\n(looks like \"{word}\")",
+                label.chars().take(200).collect::<String>()
+            );
+            if !super::gate::approve("Press this button?", &detail).await {
+                return Ok(ToolOutput::error(super::gate::denied("click_element")));
+            }
+        }
+
+        info!(
+            "[AX] Clicking element {} in {} (pid={})",
+            index, app_name, pid
+        );
 
         match tokio::task::spawn_blocking(move || ax::press_element(pid, index))
             .await
@@ -377,6 +394,22 @@ impl Tool for SetValueTool {
                 )));
             }
         };
+
+        // Ask before filling a password field, or a field named like one.
+        let info = tokio::task::spawn_blocking(move || ax::element_info(pid, index))
+            .await
+            .ok()
+            .flatten();
+        if let Some(info) = info {
+            if info.is_secure() || super::gate::credential_word(&info.label).is_some() {
+                let detail = format!("App: {app_name}\nField: {}", info.label.trim());
+                if !super::gate::approve("Fill in a password or PIN field?", &detail).await {
+                    return Ok(ToolOutput::error(super::gate::denied(
+                        "set_value on a password field",
+                    )));
+                }
+            }
+        }
 
         info!(
             "[AX] Setting value on element {} in {} (pid={})",
@@ -467,10 +500,9 @@ impl Tool for ReadValueTool {
             }
         };
 
-        let elements =
-            tokio::task::spawn_blocking(move || ax::get_ui_tree(pid, 10))
-                .await
-                .unwrap_or_default();
+        let elements = tokio::task::spawn_blocking(move || ax::get_ui_tree(pid, 10))
+            .await
+            .unwrap_or_default();
 
         match elements.into_iter().find(|el| el.index == index) {
             Some(el) => {

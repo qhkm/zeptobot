@@ -41,10 +41,9 @@ pub async fn send_message(
     agent: State<'_, AgentState>,
     cancel: State<'_, CancelState>,
 ) -> Result<String, String> {
-    let agent = agent
-        .0
-        .as_ref()
-        .ok_or_else(|| "No API key configured. Set ANTHROPIC_API_KEY or OPENAI_API_KEY and restart.".to_string())?;
+    let agent = agent.0.as_ref().ok_or_else(|| {
+        "No API key configured. Set ANTHROPIC_API_KEY or OPENAI_API_KEY and restart.".to_string()
+    })?;
 
     // Create a new cancellation token for this request
     let token = CancellationToken::new();
@@ -122,4 +121,18 @@ pub async fn execute_automation(
     tokio::task::spawn_blocking(move || automation.execute(&action, &params))
         .await
         .map_err(|e| format!("Automation task panicked: {e}"))?
+}
+
+/// Pairing code the Chrome extension needs (shown in the app, pasted once
+/// into the extension popup).
+#[tauri::command]
+pub async fn get_bridge_pairing_code() -> Result<String, String> {
+    crate::tools::bridge_auth::load_or_create_code()
+}
+
+/// Make a new pairing code. The extension has to be paired again; new
+/// connections use the new code at once.
+#[tauri::command]
+pub async fn reset_bridge_pairing_code() -> Result<String, String> {
+    crate::tools::bridge_auth::reset_code()
 }

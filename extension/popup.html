@@ -24,11 +24,29 @@
     .dot.on { background: #22c55e; }
     .dot.off { background: #ef4444; }
     .label { font-weight: 600; }
+    .dot.wait { background: #f59e0b; }
     .hint {
       color: #666;
       font-size: 11px;
       line-height: 1.4;
     }
+    .pair { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+    .pair input {
+      font: 11px ui-monospace, Menlo, monospace;
+      padding: 5px 6px;
+      border: 1px solid #ccc;
+      border-radius: 5px;
+    }
+    .pair button {
+      padding: 5px;
+      border: 0;
+      border-radius: 5px;
+      background: #111;
+      color: #fff;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .error { color: #b91c1c; font-size: 11px; min-height: 1em; }
   </style>
 </head>
 <body>
@@ -37,6 +55,12 @@
     <span class="label" id="label">Disconnected</span>
   </div>
   <div class="hint" id="hint">Start ZeptoBot to connect.</div>
+  <form class="pair" id="pair">
+    <label class="hint" for="code">Pairing code (ZeptoBot window → Chrome pairing)</label>
+    <input id="code" type="password" autocomplete="off" spellcheck="false" placeholder="64 characters" />
+    <button type="submit" id="save">Pair</button>
+    <div class="error" id="error"></div>
+  </form>
   <script src="popup.js"></script>
 </body>
 </html>
