@@ -338,7 +338,11 @@ function App() {
       <footer className="input-bar">
         {isLoading ? (
           <div className="stop-row">
-            <button className="stop-btn" onClick={stopGeneration}>
+            <button
+              className="stop-btn"
+              onClick={stopGeneration}
+              title="Or press Esc twice, from any app"
+            >
               <svg
                 width="14"
                 height="14"
@@ -348,6 +352,7 @@ function App() {
                 <rect x="4" y="4" width="16" height="16" rx="2" />
               </svg>
               Stop
+              <span className="stop-hint">Esc Esc</span>
             </button>
           </div>
         ) : (

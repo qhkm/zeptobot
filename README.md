@@ -178,8 +178,14 @@ random debug port and attaches only to that instance.
 
 The gate is a safety net, not a sandbox. It cannot judge every coordinate click
 or keystroke: plain Return in a chat app still sends without asking, and a page
-script can lie about its own button labels. There is no Esc-to-stop kill switch
-yet; use **Stop** in the window.
+script can lie about its own button labels.
+
+**Press Esc twice** (within 0.6 s, in any app) to stop a running task, the same
+as **Stop** in the window. ZeptoBot only listens; Esc still reaches the app in
+front. Esc presses the agent makes itself don't count. This needs the
+Accessibility permission ZeptoBot already asks for; without it, only **Stop**
+works (the log says so at startup). A step that is already running finishes
+first, but no further step starts.
 
 ## License
 

@@ -38,7 +38,9 @@ pub fn run() {
             }
 
             // ── Cancellation state ─────────────────────────────────
-            app.manage(CancelState(Arc::new(Mutex::new(None))));
+            let cancel = Arc::new(Mutex::new(None));
+            services::kill_switch::install(cancel.clone());
+            app.manage(CancelState(cancel));
 
             // ── System tray ──────────────────────────────────────
             let show_item = MenuItem::with_id(app, "show", "Show Window", true, None::<&str>)?;
