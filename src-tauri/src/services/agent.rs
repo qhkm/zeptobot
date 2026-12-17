@@ -5,9 +5,10 @@
 use std::sync::Arc;
 
 use zeptoclaw::providers::LLMProvider;
-use zeptoclaw::{ClaudeProvider, OpenAIProvider, Tool};
+use zeptoclaw::{OpenAIProvider, Tool};
 
 use super::agent_loop::Agent;
+use super::anthropic::{AnthropicProvider, DEFAULT_BASE_URL as ANTHROPIC_BASE_URL};
 use super::trace::{time_tools, TimedProvider, TraceSink};
 use crate::tools::all_automation_tools;
 
@@ -122,7 +123,9 @@ After completing a task, reply with a SHORT confirmation:\n\
 Do NOT explain HOW you did it unless the user asks.";
 
 /// Default models — cheap but capable enough for tool-calling automation.
-const DEFAULT_CLAUDE_MODEL: &str = "claude-haiku-4-5-20251001";
+/// Claude Haiku 5.5 was the fastest model that passed every task in the
+/// benchmark (README, "Speed").
+pub const DEFAULT_CLAUDE_MODEL: &str = "claude-haiku-5-5";
 const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-mini";
 
 /// The system prompt sent on every model call.
@@ -183,10 +186,20 @@ pub fn choose_model(spec: Option<&str>) -> Result<ModelChoice, String> {
         None => return Err("No API key found. Set ANTHROPIC_API_KEY or OPENAI_API_KEY".into()),
     };
     let (provider, model): (Arc<dyn LLMProvider>, String) = match prefix {
-        "anthropic" => (
-            Arc::new(ClaudeProvider::new(&env_key("ANTHROPIC_API_KEY")?)),
-            model.unwrap_or_else(|| DEFAULT_CLAUDE_MODEL.into()),
-        ),
+        "anthropic" => {
+            let base = std::env::var("ANTHROPIC_BASE_URL")
+                .ok()
+                .filter(|b| !b.trim().is_empty())
+                .unwrap_or_else(|| ANTHROPIC_BASE_URL.into());
+            (
+                Arc::new(AnthropicProvider::new(
+                    &env_key("ANTHROPIC_API_KEY")?,
+                    &base,
+                    http_client(reqwest::header::HeaderMap::new())?,
+                )),
+                model.unwrap_or_else(|| DEFAULT_CLAUDE_MODEL.into()),
+            )
+        }
         "openai" => (
             Arc::new(OpenAIProvider::new(&env_key("OPENAI_API_KEY")?)),
             model.unwrap_or_else(|| DEFAULT_OPENAI_MODEL.into()),
@@ -198,7 +211,7 @@ pub fn choose_model(spec: Option<&str>) -> Result<ModelChoice, String> {
                 .ok_or_else(|| format!("Unknown provider {other}"))?;
             let model = model.ok_or_else(|| format!("Name a model: {other}:<model>"))?;
             let key = env_key(var)?;
-            let provider = if other == "opencode-go" {
+            let provider: Arc<dyn LLMProvider> = if other == "opencode-go" {
                 // OpenCode routes each conversation to one backend (keeping its
                 // prompt cache warm) by this opaque header, and rejects
                 // requests without it. One agent is one conversation.
@@ -209,17 +222,19 @@ pub fn choose_model(spec: Option<&str>) -> Result<ModelChoice, String> {
                     reqwest::header::HeaderValue::from_str(&session)
                         .map_err(|e| format!("session header: {e}"))?,
                 );
-                let client = reqwest::Client::builder()
-                    .user_agent(concat!("zeptobot/", env!("CARGO_PKG_VERSION")))
-                    .default_headers(headers)
-                    .timeout(std::time::Duration::from_secs(120))
-                    .build()
-                    .map_err(|e| format!("HTTP client: {e}"))?;
-                OpenAIProvider::with_client(&key, base, client)
+                let client = http_client(headers)?;
+                if model.starts_with("claude-") {
+                    // Claude models there also speak the Messages API, which
+                    // lets thinking be turned off (see services/anthropic.rs).
+                    let messages_base = base.trim_end_matches("/v1");
+                    Arc::new(AnthropicProvider::new(&key, messages_base, client))
+                } else {
+                    Arc::new(OpenAIProvider::with_client(&key, base, client))
+                }
             } else {
-                OpenAIProvider::with_base_url(&key, base)
+                Arc::new(OpenAIProvider::with_base_url(&key, base))
             };
-            (Arc::new(provider), model)
+            (provider, model)
         }
     };
     Ok(ModelChoice {
@@ -227,6 +242,15 @@ pub fn choose_model(spec: Option<&str>) -> Result<ModelChoice, String> {
         provider,
         model,
     })
+}
+
+fn http_client(headers: reqwest::header::HeaderMap) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent(concat!("zeptobot/", env!("CARGO_PKG_VERSION")))
+        .default_headers(headers)
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("HTTP client: {e}"))
 }
 
 /// A random id for one conversation (32 hex characters).
@@ -273,11 +297,17 @@ pub fn build_timed_agent(
     ))
 }
 
-/// `ZEPTOBOT_BATCH_TOOLS=1` turns on running every step of a response.
+/// Running every step of a response is on by default (it cut the median
+/// task time from 4.8 s to 2.8 s in the benchmark, with no failures).
+/// `ZEPTOBOT_BATCH_TOOLS=0` runs only the first step per model call.
 pub fn batch_tools_from_env() -> bool {
-    matches!(
-        std::env::var("ZEPTOBOT_BATCH_TOOLS").as_deref(),
-        Ok("1") | Ok("true") | Ok("yes")
+    batch_tools_setting(std::env::var("ZEPTOBOT_BATCH_TOOLS").ok().as_deref())
+}
+
+fn batch_tools_setting(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "false" | "no" | "off")
     )
 }
 
@@ -302,4 +332,19 @@ pub fn build_agent() -> Result<AgentHandle, String> {
 /// Returns `true` when an API key is available in the environment.
 pub fn has_api_key() -> bool {
     choose_model(std::env::var("ZEPTOBOT_MODEL").ok().as_deref()).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::batch_tools_setting;
+
+    #[test]
+    fn batching_is_on_unless_turned_off() {
+        assert!(batch_tools_setting(None));
+        assert!(batch_tools_setting(Some("1")));
+        assert!(batch_tools_setting(Some("")));
+        for off in ["0", "false", "No", " off "] {
+            assert!(!batch_tools_setting(Some(off)), "{off}");
+        }
+    }
 }

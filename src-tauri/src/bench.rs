@@ -666,7 +666,7 @@ fn secs(ms: u64) -> String {
 /// Per-model summary table (Markdown).
 pub fn summarize(results: &[RunResult], models: &[String]) -> String {
     let mut out = String::new();
-    out.push_str("| model | passed | task time median (s) | task time p90 (s) | model calls / task | time per call median (s) | input tokens / task | output tokens / task | skipped parallel calls | hit step limit | errors |\n");
+    out.push_str("| model | passed | task time median (s) | task time p90 (s) | model calls / task | time per call median (s) | input tokens / task | output tokens / task | steps past the first in a reply | hit step limit | errors |\n");
     out.push_str("|---|---|---|---|---|---|---|---|---|---|---|\n");
     for m in models {
         let rs: Vec<&RunResult> = results.iter().filter(|r| &r.model == m).collect();
@@ -699,9 +699,7 @@ pub fn summarize(results: &[RunResult], models: &[String]) -> String {
             secs(percentile(&per_call, 50.0)),
             avg(&|r| r.timing.input_tokens),
             avg(&|r| r.timing.output_tokens),
-            ok.iter()
-                .map(|r| r.timing.skipped_tool_calls)
-                .sum::<usize>(),
+            ok.iter().map(|r| r.timing.extra_tool_calls).sum::<usize>(),
             ok.iter()
                 .filter(|r| r.answer.starts_with("I stopped after"))
                 .count(),

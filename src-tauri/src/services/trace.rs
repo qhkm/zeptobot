@@ -56,8 +56,9 @@ pub struct TaskTiming {
     pub other_ms: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
-    /// Tool calls the model asked for but the agent skipped (it runs one per turn).
-    pub skipped_tool_calls: usize,
+    /// Tool calls past the first in a model reply. They run only with
+    /// batching on; otherwise the agent skips them.
+    pub extra_tool_calls: usize,
     pub events: Vec<Event>,
 }
 
@@ -80,7 +81,7 @@ impl TaskTiming {
                     t.llm_ms += ms;
                     t.input_tokens += u64::from(input_tokens.unwrap_or(0));
                     t.output_tokens += u64::from(output_tokens.unwrap_or(0));
-                    t.skipped_tool_calls += tool_calls.saturating_sub(1);
+                    t.extra_tool_calls += tool_calls.saturating_sub(1);
                 }
                 Event::Tool { ms, .. } => {
                     t.tool_runs += 1;
@@ -356,7 +357,7 @@ mod tests {
         assert_eq!(t.tool_ms, 300);
         assert_eq!(t.other_ms, 100);
         assert_eq!(t.input_tokens, 10100);
-        assert_eq!(t.skipped_tool_calls, 1);
+        assert_eq!(t.extra_tool_calls, 1);
         assert!(t.summary_line().starts_with("2.0 s · 2 model calls 1.6 s"));
     }
 

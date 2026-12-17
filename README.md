@@ -91,11 +91,17 @@ export ANTHROPIC_API_KEY="sk-..."   # or
 export OPENAI_API_KEY="sk-..."      # for agent + vision
 
 # Optional
-export ZEPTOBOT_MODEL="claude-haiku-4-5-20251001"   # or provider:model, e.g.
-                                                    # opencode-go:claude-haiku-5-5
-                                                    # (needs OPENCODE_GO_API_KEY)
-export ZEPTOBOT_BATCH_TOOLS=1   # run every step the model asks for at once
+export ZEPTOBOT_MODEL="claude-haiku-5-5"   # the default; or provider:model,
+                                           # e.g. opencode-go:claude-haiku-5-5
+                                           # (needs OPENCODE_GO_API_KEY)
+export ZEPTOBOT_BATCH_TOOLS=0   # run only the first step per model reply
+                                # (default: run every step it asks for)
+export ANTHROPIC_BASE_URL=...   # a different Messages API host
 ```
+
+Claude runs with thinking off where the model allows it (Haiku 5.x), which
+keeps each step quick. `opencode-go:claude-*` models use the same Messages API
+path.
 
 `ZEPTOBOT_MODEL` providers: `anthropic`, `openai`, and the OpenAI-compatible
 `opencode-go`, `openrouter`, `groq`, `cerebras`, `deepseek` (keys in
