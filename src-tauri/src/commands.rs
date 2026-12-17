@@ -1,16 +1,15 @@
 use std::sync::Arc;
 
+use crate::services::agent::{has_api_key, AgentHandle};
+use crate::services::automation::AutomationService;
+use crate::services::trace;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-use zeptoclaw::agent::ZeptoAgent;
-
-use crate::services::agent::has_api_key;
-use crate::services::automation::AutomationService;
 
 /// Shared agent state managed by Tauri. `None` when no API key is configured.
-pub struct AgentState(pub Option<ZeptoAgent>);
+pub struct AgentState(pub Option<AgentHandle>);
 
 /// Holds the cancellation token for the current generation.
 pub struct CancelState(pub Arc<Mutex<Option<CancellationToken>>>);
@@ -29,7 +28,18 @@ pub struct AgentStep {
     pub message: String,
 }
 
-/// Send a user message through the ZeptoAgent and return the response.
+/// Timing of a finished request, sent to the frontend as `agent-timing`.
+#[derive(Clone, Serialize)]
+pub struct AgentTimingEvent {
+    pub summary: String,
+    pub total_ms: u64,
+    pub llm_calls: usize,
+    pub llm_ms: u64,
+    pub tool_ms: u64,
+    pub other_ms: u64,
+}
+
+/// Send a user message through the agent and return the response.
 ///
 /// Conversation history is maintained across calls via the managed state.
 /// Emits `agent-step` events to the frontend for live progress updates.
@@ -41,9 +51,11 @@ pub async fn send_message(
     agent: State<'_, AgentState>,
     cancel: State<'_, CancelState>,
 ) -> Result<String, String> {
-    let agent = agent.0.as_ref().ok_or_else(|| {
+    let handle = agent.0.as_ref().ok_or_else(|| {
         "No API key configured. Set ANTHROPIC_API_KEY or OPENAI_API_KEY and restart.".to_string()
     })?;
+    let agent = &handle.agent;
+    handle.sink.begin();
 
     // Create a new cancellation token for this request
     let token = CancellationToken::new();
@@ -70,6 +82,27 @@ pub async fn send_message(
         }
     };
 
+    if let Some(timing) = handle.sink.finish() {
+        let outcome = match &result {
+            Ok(_) => "ok",
+            Err(e) if e == "Generation stopped by user" => "stopped",
+            Err(_) => "error",
+        };
+        tracing::info!("[timing] {} ({outcome})", timing.summary_line());
+        trace::append_log(&handle.label, outcome, &timing);
+        let _ = app.emit(
+            "agent-timing",
+            AgentTimingEvent {
+                summary: timing.summary_line(),
+                total_ms: timing.total_ms,
+                llm_calls: timing.llm_calls,
+                llm_ms: timing.llm_ms,
+                tool_ms: timing.tool_ms,
+                other_ms: timing.other_ms,
+            },
+        );
+    }
+
     // Clear the token
     {
         let mut current = cancel.0.lock().await;
@@ -94,7 +127,7 @@ pub async fn stop_generation(cancel: State<'_, CancelState>) -> Result<(), Strin
 pub async fn clear_history(agent: State<'_, AgentState>) -> Result<(), String> {
     match agent.0.as_ref() {
         Some(a) => {
-            a.clear_history().await;
+            a.agent.clear_history().await;
             Ok(())
         }
         None => Err("Agent not available".into()),

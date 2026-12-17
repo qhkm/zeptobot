@@ -533,31 +533,62 @@ async function handleWaitFor(id, tab, params) {
   const results = await chrome.scripting.executeScript({
     target: { tabId: tab.id },
     func: (sel, txt, timeout) => {
+      // Check now, then again whenever the page changes (at most every
+      // 50 ms), instead of polling every 300 ms: the result comes back as soon as the
+      // element or text appears.
       return new Promise((resolve) => {
-        const deadline = Date.now() + timeout;
-        const check = () => {
+        const find = () => {
           if (sel) {
             const el = document.querySelector(sel);
-            if (el) return resolve(el.innerText || el.textContent || "found");
+            if (el) return el.innerText || el.textContent || "found";
           }
-          if (txt) {
+          if (txt && document.body) {
             const lower = txt.toLowerCase();
+            // Page text only: skip the source of scripts and styles.
             const walker = document.createTreeWalker(
               document.body,
-              NodeFilter.SHOW_TEXT
+              NodeFilter.SHOW_TEXT,
+              (n) =>
+                /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(n.parentElement?.tagName)
+                  ? NodeFilter.FILTER_REJECT
+                  : NodeFilter.FILTER_ACCEPT
             );
             while (walker.nextNode()) {
               if (walker.currentNode.textContent.toLowerCase().includes(lower)) {
-                return resolve(
-                  walker.currentNode.parentElement.innerText.substring(0, 200)
-                );
+                return walker.currentNode.parentElement.innerText.substring(0, 200);
               }
             }
           }
-          if (Date.now() >= deadline) return resolve(null);
-          setTimeout(check, 300);
+          return null;
         };
-        check();
+        let done = false;
+        let scheduled = false;
+        let observer;
+        let timer;
+        const finish = (value) => {
+          if (done) return;
+          done = true;
+          if (observer) observer.disconnect();
+          clearTimeout(timer);
+          resolve(value);
+        };
+        const first = find();
+        if (first) return finish(first);
+        observer = new MutationObserver(() => {
+          if (scheduled || done) return;
+          scheduled = true;
+          setTimeout(() => {
+            scheduled = false;
+            const found = find();
+            if (found) finish(found);
+          }, 50);
+        });
+        observer.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
+        timer = setTimeout(() => finish(find()), timeout);
       });
     },
     args: [selector || null, text || null, timeout_ms],

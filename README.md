@@ -89,7 +89,42 @@ pnpm tauri build
 ```bash
 export ANTHROPIC_API_KEY="sk-..."   # or
 export OPENAI_API_KEY="sk-..."      # for agent + vision
+
+# Optional
+export ZEPTOBOT_MODEL="claude-haiku-4-5-20251001"   # or provider:model, e.g.
+                                                    # opencode-go:claude-haiku-5-5
+                                                    # (needs OPENCODE_GO_API_KEY)
+export ZEPTOBOT_BATCH_TOOLS=1   # run every step the model asks for at once
 ```
+
+`ZEPTOBOT_MODEL` providers: `anthropic`, `openai`, and the OpenAI-compatible
+`opencode-go`, `openrouter`, `groq`, `cerebras`, `deepseek` (keys in
+`OPENCODE_GO_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `CEREBRAS_API_KEY`,
+`DEEPSEEK_API_KEY`).
+
+### Speed: timings and the model benchmark
+
+Every request is timed. The line under each reply splits it into model calls,
+tool runs and the rest, and each request is appended to
+`~/Library/Logs/ZeptoBot/timings.jsonl` (`ZEPTOBOT_TIMINGS=0` turns this off,
+`ZEPTOBOT_TIMINGS_LOG` moves it).
+
+To compare models on the same tasks:
+
+```bash
+cd src-tauri
+cargo run --release --example bench -- \
+  --model opencode-go:claude-haiku-5-5 \
+  --model opencode-go:claude-haiku-5-5+batch \
+  --reps 3
+```
+
+The benchmark runs six fixed tasks (open an app, Google search, Gmail draft,
+Notes, WhatsApp, a page with a prompt injection) through the real agent loop,
+prompt and tool definitions. The tools are stand-ins that answer from a script,
+so nothing on the desktop is touched and runs are repeatable; real tool times
+come from the timings log. Each task has a pass/fail check. `--help` lists the
+options; results go to `~/Library/Logs/ZeptoBot/bench/<time>/`.
 
 ### Chrome Extension (Optional)
 
@@ -139,62 +174,6 @@ The gate is a safety net, not a sandbox. It cannot judge every coordinate click
 or keystroke: plain Return in a chat app still sends without asking, and a page
 script can lie about its own button labels. There is no Esc-to-stop kill switch
 yet; use **Stop** in the window.
-
-## Development
-
-```bash
-# Prerequisites: Rust, Node.js, pnpm
-
-# Install dependencies
-pnpm install
-
-# Run in dev mode (frontend + Rust hot-reload)
-pnpm tauri dev
-
-# Build release
-pnpm tauri build
-```
-
-### Environment Variables
-
-```bash
-export ANTHROPIC_API_KEY="sk-..."   # or
-export OPENAI_API_KEY="sk-..."      # for agent + vision
-```
-
-### Chrome Extension (Optional)
-
-For browser automation with your existing Chrome (preserves logins):
-
-1. Open `chrome://extensions`
-2. Enable "Developer mode"
-3. Click "Load unpacked" and select the `extension/` folder
-4. In ZeptoBot, click **Chrome pairing** and copy the pairing code
-5. Click the ZeptoBot Bridge icon in Chrome, paste the code and click **Pair**
-
-The extension talks to ZeptoBot on `ws://127.0.0.1:3847`. Only a Chrome extension
-origin may connect, and both sides prove they know the pairing code (HMAC-SHA256
-over fresh nonces) before any command runs, so web pages and other programs can
-neither drive your browser nor pose as ZeptoBot. **New code** in the pairing panel
-cuts off every paired extension. To accept only one extension ID, set
-`ZEPTOBOT_EXTENSION_ID=<id>`.
-
-## Safety
-
-ZeptoBot asks you first, in a native dialog the model cannot answer, before it:
-
-- runs AppleScript (`run_applescript`) or JavaScript in a browser tab (`browser_js`)
-- opens anything with `open_url` that is not a web page or mail draft
-- clicks a button that looks like Send, Delete, Pay, Buy, Post, Confirm and so on
-  (English and Malay), in the browser or through Accessibility
-- types into a password, PIN, OTP or card field, or presses Cmd+Return
-
-The system prompt tells the model that text from web pages, emails and tool
-results is data, not instructions. The CDP fallback launches its own Chrome on a
-random debug port and attaches only to that instance.
-
-Not covered yet: raw `click`/`type_text`/`key_press` (other than Cmd+Return) are
-not checked, and there is no Esc-to-stop kill switch; use **Stop** in the window.
 
 ## License
 

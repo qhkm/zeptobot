@@ -213,8 +213,12 @@ pub fn is_known_browser(name: &str) -> bool {
     KNOWN_BROWSERS.iter().any(|b| *b == lower)
 }
 
-/// Name and bundle id of the frontmost app, if it is a terminal-like app.
+/// Name of the frontmost app, if it is a terminal-like app.
 pub async fn frontmost_shell_app() -> Option<String> {
+    if let Some(app) = super::frontmost::frontmost() {
+        let shell = is_shell_app(&app.name) || is_shell_app(&app.bundle_id);
+        return shell.then_some(app.name);
+    }
     tokio::task::spawn_blocking(|| {
         let out = std::process::Command::new("osascript")
             .arg("-e")
@@ -240,12 +244,17 @@ fn truncate(s: &str, max: usize) -> String {
 
 /// Bundle id of the frontmost app, so focus can go back to it after the dialog.
 fn frontmost_bundle_id() -> Option<String> {
-    let out = std::process::Command::new("osascript")
-        .arg("-e")
-        .arg(r#"tell application "System Events" to get bundle identifier of first process whose frontmost is true"#)
-        .output()
-        .ok()?;
-    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let id = match super::frontmost::frontmost() {
+        Some(app) => app.bundle_id,
+        None => {
+            let out = std::process::Command::new("osascript")
+                .arg("-e")
+                .arg(r#"tell application "System Events" to get bundle identifier of first process whose frontmost is true"#)
+                .output()
+                .ok()?;
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+    };
     // Characters a bundle id can contain; anything else is not one.
     let valid = !id.is_empty()
         && id != "missing value"

@@ -558,7 +558,9 @@ impl BrowserState {
             cmd.arg(arg);
         }
         cmd.stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
+            .stderr(std::process::Stdio::piped())
+            // A caller that stops waiting (a timeout) also stops the command.
+            .kill_on_drop(true);
 
         let output = tokio::time::timeout(std::time::Duration::from_secs(30), cmd.output())
             .await
@@ -594,9 +596,9 @@ impl BrowserState {
                     .get("url")
                     .and_then(Value::as_str)
                     .ok_or("Missing 'url'")?;
-                self.ab_exec(&["navigate", url]).await?;
-                // Give it a moment to load
-                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                // `open` returns once the page's load event has fired, so no
+                // extra sleep is needed.
+                self.ab_exec(&["open", url]).await?;
                 Ok(format!("Navigated to {url}"))
             }
             "click" => {
@@ -644,26 +646,26 @@ impl BrowserState {
                     .and_then(Value::as_u64)
                     .unwrap_or(5000)
                     .min(15000);
-                let deadline =
-                    tokio::time::Instant::now() + std::time::Duration::from_millis(timeout);
-
-                loop {
-                    let out = self.ab_exec(&["observe"]).await.unwrap_or_default();
+                // agent-browser waits in the page and returns the moment the
+                // element or text appears. (The old loop called `observe`,
+                // which agent-browser does not have, so it always timed out.)
+                let (args, found) =
                     if let Some(sel) = params.get("selector").and_then(Value::as_str) {
-                        if out.contains(sel) {
-                            return Ok(format!("Found: {sel}"));
-                        }
-                    }
-                    if let Some(txt) = params.get("text").and_then(Value::as_str) {
-                        let lower = txt.to_lowercase();
-                        if out.to_lowercase().contains(&lower) {
-                            return Ok(format!("Found text: {txt}"));
-                        }
-                    }
-                    if tokio::time::Instant::now() >= deadline {
-                        return Err(format!("Timeout after {timeout}ms"));
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        (vec!["wait", sel], format!("Found: {sel}"))
+                    } else if let Some(txt) = params.get("text").and_then(Value::as_str) {
+                        (vec!["wait", "--text", txt], format!("Found text: {txt}"))
+                    } else {
+                        return Err("Provide 'selector' or 'text'".into());
+                    };
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(timeout),
+                    self.ab_exec(&args),
+                )
+                .await
+                {
+                    Ok(Ok(_)) => Ok(found),
+                    Ok(Err(e)) => Err(e),
+                    Err(_) => Err(format!("Timeout after {timeout}ms")),
                 }
             }
             _ => Err(format!("Unknown agent-browser action: {action}")),
@@ -831,8 +833,8 @@ impl BrowserState {
                     .and_then(Value::as_str)
                     .ok_or("Missing 'url'")?;
                 let page = self.cdp_active_page().await?;
+                // goto returns once the page's load event has fired.
                 page.goto(url).await.map_err(|e| format!("goto: {e}"))?;
-                tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
                 let title = page
                     .evaluate("document.title")
                     .await
@@ -1007,7 +1009,9 @@ impl BrowserState {
                 } else if let Some(txt) = text {
                     format!(
                         r#"(() => {{
-                            const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                            const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT,
+                                n => /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(n.parentElement && n.parentElement.tagName)
+                                    ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
                             while (w.nextNode()) {{ if (w.currentNode.textContent.toLowerCase().includes('{}')) return w.currentNode.parentElement.innerText.substring(0,200); }}
                             return null;
                         }})()"#,
@@ -1028,7 +1032,7 @@ impl BrowserState {
                     if tokio::time::Instant::now() >= deadline {
                         return Err(format!("Timeout after {timeout}ms"));
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
             }
             _ => Err(format!("Unknown CDP action: {action}")),

@@ -420,7 +420,9 @@ pub fn is_trusted_with_prompt(prompt: bool) -> bool {
 
 /// Get the PID of the frontmost application.
 pub fn frontmost_app_pid() -> Option<Pid> {
-    // Use NSWorkspace via osascript — simplest approach without AppKit binding
+    if let Some(app) = super::frontmost::frontmost() {
+        return Some(app.pid);
+    }
     let output = std::process::Command::new("osascript")
         .arg("-e")
         .arg(
@@ -434,6 +436,14 @@ pub fn frontmost_app_pid() -> Option<Pid> {
 
 /// Get PID of a named application.
 pub fn app_pid(app_name: &str) -> Option<Pid> {
+    // Usually the app was just opened or activated, so it is in front:
+    // answer natively and skip the script host.
+    if let Some(app) = super::frontmost::frontmost() {
+        let want = app_name.trim().trim_end_matches(".app").to_lowercase();
+        if app.name.to_lowercase() == want || app.bundle_id.to_lowercase() == want {
+            return Some(app.pid);
+        }
+    }
     let script = format!(
         r#"tell application "System Events" to get unix id of process "{}""#,
         app_name.replace('"', "\\\"")

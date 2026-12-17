@@ -12,6 +12,8 @@ interface ChatMessage {
   role: "user" | "assistant" | "step";
   content: string;
   tool?: string;
+  /** How long the request took, split by where the time went. */
+  timing?: string;
 }
 
 interface BotStatus {
@@ -23,6 +25,10 @@ interface BotStatus {
 interface AgentStep {
   tool: string;
   message: string;
+}
+
+interface AgentTiming {
+  summary: string;
 }
 
 let nextId = 1;
@@ -109,6 +115,8 @@ function App() {
   const [agentReady, setAgentReady] = useState(false);
   const [showPairing, setShowPairing] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  // Timing of the request in flight; it can arrive before or after the reply.
+  const pendingTiming = useRef<string | null>(null);
 
   // Check agent status on mount
   useEffect(() => {
@@ -161,6 +169,34 @@ function App() {
     };
   }, []);
 
+  // Listen for the timing of each finished request
+  useEffect(() => {
+    const unlisten = listen<AgentTiming>("agent-timing", (event) => {
+      const summary = event.payload.summary;
+      setMessages((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && last.role === "assistant" && !last.timing) {
+          return [...prev.slice(0, -1), { ...last, timing: summary }];
+        }
+        pendingTiming.current = summary;
+        return prev;
+      });
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  /** Add the assistant's reply, with the timing if it already arrived. */
+  function addReply(content: string) {
+    const timing = pendingTiming.current ?? undefined;
+    pendingTiming.current = null;
+    setMessages((prev) => [
+      ...prev,
+      { id: nextId++, role: "assistant", content, timing },
+    ]);
+  }
+
   // Auto-scroll whenever messages or loading state change
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -176,6 +212,7 @@ function App() {
       content: text,
     };
 
+    pendingTiming.current = null;
     setMessages((prev) => [...prev, userMsg]);
     setInput("");
     setIsLoading(true);
@@ -183,12 +220,7 @@ function App() {
 
     try {
       const response = await invoke<string>("send_message", { message: text });
-      const botMsg: ChatMessage = {
-        id: nextId++,
-        role: "assistant",
-        content: response,
-      };
-      setMessages((prev) => [...prev, botMsg]);
+      addReply(response);
     } catch (err) {
       const content =
         typeof err === "string"
@@ -198,19 +230,9 @@ function App() {
             : JSON.stringify(err);
       // Don't show "stopped" as an error
       if (content === "Generation stopped by user") {
-        const stopMsg: ChatMessage = {
-          id: nextId++,
-          role: "assistant",
-          content: "Stopped.",
-        };
-        setMessages((prev) => [...prev, stopMsg]);
+        addReply("Stopped.");
       } else {
-        const errMsg: ChatMessage = {
-          id: nextId++,
-          role: "assistant",
-          content,
-        };
-        setMessages((prev) => [...prev, errMsg]);
+        addReply(content);
         setIsConnected(false);
       }
     } finally {
@@ -302,6 +324,7 @@ function App() {
                 <span className="step-tool">{msg.tool}</span>
               )}
               {msg.content}
+              {msg.timing && <div className="timing">{msg.timing}</div>}
             </div>
           </div>
         ))}

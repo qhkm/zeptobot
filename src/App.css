@@ -427,3 +427,11 @@ body,
   font-size: 12px;
 }
 .pairing-actions button:disabled { opacity: 0.4; cursor: default; }
+
+/* How long a reply took (model calls, tools, other) */
+.timing {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
